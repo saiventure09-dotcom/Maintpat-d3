@@ -1,0 +1,227 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Mainpat — Simple 3D Model (Three.js)</title>
+  <style>
+    body { margin:0; overflow:hidden; font-family: sans-serif; }
+    #ui { position: absolute; left:10px; top:10px; z-index:10; background: rgba(255,255,255,0.9); padding:8px; border-radius:6px; }
+    button { margin:4px 0; display:block; width:100%; }
+  </style>
+</head>
+<body>
+  <div id="ui">
+    <strong>Mainpat — Demo 3D</strong>
+    <div style="font-size:12px; margin:6px 0;">Procedural terrain; replace with a heightmap for real topography.</div>
+    <button id="exportBtn">Export scene to glTF (download)</button>
+    <button id="replaceHeightmapBtn">Use sample heightmap (built-in)</button>
+    <div style="font-size:12px; margin-top:6px;">Hold right mouse / wheel to pan; left-drag to orbit.</div>
+  </div>
+
+  <script type="module">
+    import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.154.0/build/three.module.js';
+    import { OrbitControls } from 'https://cdn.jsdelivr.net/npm/three@0.154.0/examples/jsm/controls/OrbitControls.js';
+    import { GLTFExporter } from 'https://cdn.jsdelivr.net/npm/three@0.154.0/examples/jsm/exporters/GLTFExporter.js';
+
+    // Scene + renderer
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0xbfeeff);
+    const renderer = new THREE.WebGLRenderer({ antialias:true });
+    renderer.setSize(innerWidth, innerHeight);
+    renderer.shadowMap.enabled = true;
+    document.body.appendChild(renderer.domElement);
+
+    // Camera + controls
+    const camera = new THREE.PerspectiveCamera(45, innerWidth/innerHeight, 0.1, 5000);
+    camera.position.set(0, 250, 500);
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.target.set(0,0,0);
+    controls.update();
+
+    // Lights
+    const dirLight = new THREE.DirectionalLight(0xffffff, 1.0);
+    dirLight.position.set(200,300,100);
+    dirLight.castShadow = true;
+    scene.add(dirLight);
+    const amb = new THREE.AmbientLight(0xffffff, 0.5);
+    scene.add(amb);
+
+    // Ground & terrain parameters
+    const SIZE = 512;       // number of vertices per side (kept small for performance)
+    const WIDTH = 800;      // horizontal size in world units
+    const DEPTH = 800;
+    const HEIGHT_SCALE = 120; // vertical exaggeration (increase to match 1085m scale)
+
+    // Utility: simple Perlin / value noise (for demo)
+    function fractalNoise2D(width, height, octaves=5, persistence=0.5) {
+      // Simple value noise using Math.random seeded grid + bilinear interpolation
+      // For demo only — replace with a real heightmap for accuracy
+      const seedGrid = [];
+      const gridW = Math.ceil(width/8)+1;
+      const gridH = Math.ceil(height/8)+1;
+      for (let y=0;y<gridH;y++){
+        seedGrid[y]=[];
+        for(let x=0;x<gridW;x++){
+          seedGrid[y][x] = Math.random();
+        }
+      }
+      const values = new Float32Array(width*height);
+      for(let j=0;j<height;j++){
+        for(let i=0;i<width;i++){
+          const gx = i/(width-1)*(gridW-1);
+          const gy = j/(height-1)*(gridH-1);
+          const x0 = Math.floor(gx), y0 = Math.floor(gy), x1 = x0+1, y1 = y0+1;
+          const sx = gx - x0, sy = gy - y0;
+          const n0 = seedGrid[y0][x0]*(1-sx) + seedGrid[y0][x1]*sx;
+          const n1 = seedGrid[y1][x0]*(1-sx) + seedGrid[y1][x1]*sx;
+          const n = n0*(1-sy) + n1*sy;
+          values[j*width + i] = n;
+        }
+      }
+      return values;
+    }
+
+    // Build terrain mesh from noise (demo)
+    function buildTerrainFromArray(arr, w, h) {
+      const geometry = new THREE.PlaneGeometry(WIDTH, DEPTH, w-1, h-1);
+      geometry.rotateX(-Math.PI/2); // make it horizontal
+      const pos = geometry.attributes.position;
+      for (let i=0;i<pos.count;i++){
+        const y = arr[i] * HEIGHT_SCALE;
+        pos.setY(i, y);
+      }
+      geometry.computeVertexNormals();
+      const mat = new THREE.MeshStandardMaterial({color:0x88cc66, flatShading:false, roughness:1, metalness:0});
+      const mesh = new THREE.Mesh(geometry, mat);
+      mesh.receiveShadow = true;
+      mesh.castShadow = false;
+      return mesh;
+    }
+
+    // Create initial procedural terrain
+    const noise = fractalNoise2D(SIZE, SIZE);
+    let terrain = buildTerrainFromArray(noise, SIZE, SIZE);
+    scene.add(terrain);
+
+    // Add a simple "road" / marker: we will place a few labeled markers for POIs
+    const poiMaterial = new THREE.MeshStandardMaterial({ color: 0xff3333 });
+    function addPOI(name, xPct, zPct, heightOffset=5) {
+      // xPct, zPct range from 0..1 across the terrain
+      const x = (xPct - 0.5) * WIDTH;
+      const z = (zPct - 0.5) * DEPTH;
+      // sample height from terrain geometry (approx)
+      const h = sampleHeightAtXZ(terrain.geometry, x, z) + heightOffset;
+      const s = 6;
+      const sphere = new THREE.Mesh(new THREE.SphereGeometry(s, 16, 12), poiMaterial);
+      sphere.position.set(x, h, z);
+      scene.add(sphere);
+
+      // label using sprite
+      const canvas = document.createElement('canvas');
+      canvas.width = 256; canvas.height = 64;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle='rgba(255,255,255,0.9)'; ctx.fillRect(0,0,256,64);
+      ctx.fillStyle='#111'; ctx.font='20px sans-serif';
+      ctx.fillText(name,10,36);
+      const tex = new THREE.CanvasTexture(canvas);
+      const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map:tex }));
+      sp.scale.set(100,25,1);
+      sp.position.set(x, h + 18, z);
+      scene.add(sp);
+    }
+
+    function sampleHeightAtXZ(geom, x, z) {
+      // Very simple: find nearest vertex
+      const pos = geom.attributes.position;
+      let best = 0, bestDist = 1e9;
+      for (let i=0;i<pos.count;i++){
+        const vx = pos.getX(i), vy = pos.getY(i), vz = pos.getZ(i);
+        const dx = vx - x, dz = vz - z;
+        const d = dx*dx + dz*dz;
+        if (d < bestDist) { bestDist = d; best = i; }
+      }
+      return pos.getY(best);
+    }
+
+    // Place demo POIs (approx positions as percentages)
+    addPOI('Ulta Pani (Gravity Hill)', 0.42, 0.55, 2);
+    addPOI('Tiger Point Waterfall', 0.68, 0.4, 2);
+    addPOI('Buddha Temple Area', 0.25, 0.3, 2);
+
+    // Add a skybox-ish hemisphere
+    const hemi = new THREE.HemisphereLight(0xfff7e6, 0x444455, 0.4);
+    scene.add(hemi);
+
+    // Simple grid / axes helper
+    const grid = new THREE.GridHelper(900, 20, 0x000000, 0x555555);
+    grid.position.y = 0;
+    scene.add(grid);
+
+    // Animation loop
+    function animate(){
+      requestAnimationFrame(animate);
+      renderer.render(scene, camera);
+    }
+    animate();
+
+    // Resize handling
+    window.addEventListener('resize', ()=> {
+      camera.aspect = innerWidth / innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(innerWidth, innerHeight);
+    });
+
+    // Replace with a sample heightmap function (simulated)
+    document.getElementById('replaceHeightmapBtn').addEventListener('click', () => {
+      scene.remove(terrain);
+      // create a radially higher center to hint a plateau
+      const arr = new Float32Array(SIZE*SIZE);
+      for (let j=0;j<SIZE;j++){
+        for (let i=0;i<SIZE;i++){
+          const cx = (i - SIZE/2)/(SIZE/2), cz = (j - SIZE/2)/(SIZE/2);
+          const r = Math.sqrt(cx*cx + cz*cz);
+          const base = Math.max(0, 1 - r*1.2);
+          const noisev = Math.random()*0.15 + 0.85*(1 - r*r);
+          arr[j*SIZE+i] = Math.min(1, base * noisev);
+        }
+      }
+      terrain = buildTerrainFromArray(arr, SIZE, SIZE);
+      scene.add(terrain);
+    });
+
+    // Export scene to glTF
+    document.getElementById('exportBtn').addEventListener('click', () => {
+      const exporter = new GLTFExporter();
+      const options = { binary: true, embedImages: true };
+      exporter.parse(scene, (result) => {
+        let output;
+        let filename = 'mainpat_scene.glb';
+        if (result instanceof ArrayBuffer) {
+          output = result;
+          saveArrayBuffer(output, filename);
+        } else {
+          const str = JSON.stringify(result, null, 2);
+          saveString(str, 'mainpat_scene.gltf');
+        }
+      }, (err) => { console.error('Export error', err); }, options);
+    });
+
+    // helpers to download files
+    function saveString(text, filename) {
+      const blob = new Blob([text], {type: 'text/plain'});
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(blob);
+      link.download = filename;
+      link.click();
+    }
+    function saveArrayBuffer(buffer, filename) {
+      const blob = new Blob([buffer], {type: 'application/octet-stream'});
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(blob);
+      link.download = filename;
+      link.click();
+    }
+
+  </script>
+</body>
+</html>
